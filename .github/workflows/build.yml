@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    # Don't let the macOS build failing hide a passing Windows build, or vice
+    # versa. The macOS backend is unproven and we want to see both results.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            label: windows (msvc)
+            bin: netwatch.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            label: macos (apple silicon)
+            bin: netwatch
+          - os: macos-13
+            target: x86_64-apple-darwin
+            label: macos (intel)
+            bin: netwatch
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ matrix.target }}-cargo-
+
+      # Compiles the platform backend for this OS. On macOS this is the first
+      # time src/platform/macos.rs has ever been through a compiler - it was
+      # written on a Windows machine with no macOS toolchain available.
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: netwatch-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          if-no-files-found: error

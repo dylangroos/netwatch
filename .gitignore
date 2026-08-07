@@ -1,0 +1,6 @@
+/target
+
+# Local captures - these show the live SSID, LAN addressing and whatever else
+# happened to be on screen. Keep them out of a public repo.
+screenshot.png
+*.png

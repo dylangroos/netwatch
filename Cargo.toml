@@ -1,0 +1,26 @@
+[package]
+name = "netwatch"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# egui_plot's version does NOT track egui's: egui_plot 0.37 is the release built
+# against egui 0.36, which is what eframe 0.36 pulls in. Verify with
+# `cargo tree -i egui` after any bump - two egui versions in the tree produce
+# confusing "Color32: From<Color32>" errors.
+eframe = { version = "0.36.1", default-features = false, features = ["default_fonts", "glow"] }
+egui_plot = "0.37"
+
+# Windows needs no crate dependency: wlanapi.dll and iphlpapi.dll are declared
+# directly as extern "system" in src/platform/windows.rs. The struct layouts were
+# verified against a live Intel AX201 before being written.
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-wlan = { version = "0.3", features = ["CWInterface", "CWWiFiClient", "CWChannel"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray"] }
+socket2 = { version = "0.5", features = ["all"] }
+
+[profile.release]
+opt-level = 3
+lto = true
