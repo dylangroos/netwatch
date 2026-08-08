@@ -8,6 +8,30 @@ shared with four neighbouring networks, producing 800 ms latency spikes and drop
 packets on an otherwise healthy link. Signal strength looked fine the whole time. The
 number that would have shown the problem instantly was the retry rate.
 
+## Install
+
+**macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dylangroos/netwatch/main/install.sh | sh
+```
+
+**Windows**
+
+```powershell
+irm https://raw.githubusercontent.com/dylangroos/netwatch/main/install.ps1 | iex
+```
+
+Both fetch a prebuilt binary from the latest release — no toolchain needed. macOS
+installs to `~/.local/bin`, Windows to `%LOCALAPPDATA%\netwatch` with that directory
+added to your user PATH. Neither needs admin rights.
+
+These builds are unsigned, so the macOS installer strips the Gatekeeper quarantine
+attribute; without that step macOS refuses to launch the binary and does not explain
+why. If piping a script into a shell makes you uncomfortable — reasonable — read
+[install.sh](install.sh) first, or grab the binary directly from
+[releases](https://github.com/dylangroos/netwatch/releases).
+
 ## What it measures
 
 **Windows** reads 802.11 PHY frame counters through the Native Wifi API:
