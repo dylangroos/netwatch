@@ -15,6 +15,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Don't let the macOS build failing hide a passing Windows build, or vice
     # versa. The macOS backend is unproven and we want to see both results.
+    # Intel Macs are cross-compiled from the Apple Silicon runner rather than
+    # given their own job: GitHub retired the macos-13 Intel runners, and a job
+    # requesting one simply queues forever instead of failing.
     strategy:
       fail-fast: false
       matrix:
@@ -27,9 +30,9 @@ jobs:
             target: aarch64-apple-darwin
             label: macos (apple silicon)
             bin: netwatch
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
-            label: macos (intel)
+            label: macos (intel, cross-compiled)
             bin: netwatch
 
     steps:
