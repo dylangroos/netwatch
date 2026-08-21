@@ -16,6 +16,21 @@ use std::time::{Duration, Instant};
 
 use crate::platform::{self, PhyCounters, WifiSnapshot};
 
+/// Counter ratios are formed across this much history rather than across a
+/// single tick.
+///
+/// A 20 Hz tick spans 50 ms, in which a desktop transmits perhaps 5-10 frames.
+/// Dividing two retries by seven frames reports 28%, which describes the
+/// denominator rather than the link - and those spikes then dominate the plot.
+/// Widening the denominator to a full second of frames (~150 under load) keeps
+/// the 20 Hz visual resolution while making the ratio mean something.
+const RATIO_WINDOW: Duration = Duration::from_millis(1000);
+
+/// Frames required within the window before any percentage is reported. Below
+/// this the link is too quiet for a ratio to carry information, and reporting
+/// zero is more honest than reporting noise.
+const MIN_FRAMES: u64 = 25;
+
 /// One point on the timeline.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sample {
@@ -78,6 +93,83 @@ pub fn start(hz: f64) -> SharedHandle {
     shared
 }
 
+struct WindowStats {
+    tx_fps: f64,
+    rx_fps: f64,
+    retry_pct: f64,
+    ack_fail_pct: f64,
+}
+
+/// Rolling buffer of raw counter readings, used to form rates and ratios across
+/// RATIO_WINDOW rather than across one tick.
+struct CounterWindow {
+    samples: VecDeque<(Instant, PhyCounters)>,
+}
+
+impl CounterWindow {
+    fn new() -> Self {
+        Self {
+            samples: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, now: Instant, counters: PhyCounters) {
+        self.samples.push_back((now, counters));
+        // Drop readings that have fallen out of the window, but keep the oldest
+        // one that still spans it - that is the reading the delta is measured
+        // from. Testing samples[1] rather than samples[0] is what preserves it.
+        while self.samples.len() >= 2 {
+            let second_oldest = self.samples[1].0;
+            if now.duration_since(second_oldest) >= RATIO_WINDOW {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Frame rates and contention percentages across the window. None until
+    /// there are two readings to difference.
+    fn stats(&self) -> Option<WindowStats> {
+        if self.samples.len() < 2 {
+            return None;
+        }
+        let (t0, first) = self.samples[0];
+        let (t1, last) = *self.samples.back()?;
+        let span = t1.duration_since(t0).as_secs_f64();
+        if span <= 0.0 {
+            return None;
+        }
+
+        // Counters are monotonic, but a driver reset or adapter restart zeroes
+        // them. saturating_sub renders that discontinuity as a flat zero rather
+        // than an enormous spike.
+        let d_tx = last.tx_frames.saturating_sub(first.tx_frames);
+        let d_rx = last.rx_frames.saturating_sub(first.rx_frames);
+        let d_retry = last.retries.saturating_sub(first.retries);
+        let d_ack = last.ack_failures.saturating_sub(first.ack_failures);
+
+        let (retry_pct, ack_fail_pct) = if d_tx >= MIN_FRAMES {
+            // ACK failures can legitimately exceed transmitted frames, since each
+            // retry can fail its own acknowledgement. The clamp is a display
+            // bound, not a correction.
+            (
+                (d_retry as f64 / d_tx as f64 * 100.0).min(100.0),
+                (d_ack as f64 / d_tx as f64 * 100.0).min(100.0),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+
+        Some(WindowStats {
+            tx_fps: d_tx as f64 / span,
+            rx_fps: d_rx as f64 / span,
+            retry_pct,
+            ack_fail_pct,
+        })
+    }
+}
+
 fn spawn_wifi_thread(shared: SharedHandle, hz: f64) {
     let period = Duration::from_secs_f64(1.0 / hz.max(1.0));
 
@@ -93,7 +185,7 @@ fn spawn_wifi_thread(shared: SharedHandle, hz: f64) {
         };
 
         let start = Instant::now();
-        let mut prev: Option<(Instant, PhyCounters)> = None;
+        let mut window = CounterWindow::new();
 
         loop {
             let tick = Instant::now();
@@ -108,41 +200,13 @@ fn spawn_wifi_thread(shared: SharedHandle, hz: f64) {
                     };
 
                     if let Some(cur) = snap.counters {
-                        if let Some((prev_at, prev_counters)) = prev {
-                            let dt = now.duration_since(prev_at).as_secs_f64();
-                            if dt > 0.0 {
-                                // Counters are monotonic, but a driver reset (or
-                                // adapter restart) can zero them. Treat any
-                                // backwards step as a discontinuity, not a spike.
-                                let d_tx = cur.tx_frames.saturating_sub(prev_counters.tx_frames);
-                                let d_retry = cur.retries.saturating_sub(prev_counters.retries);
-                                let d_ack =
-                                    cur.ack_failures.saturating_sub(prev_counters.ack_failures);
-                                let d_rx = cur.rx_frames.saturating_sub(prev_counters.rx_frames);
-
-                                sample.tx_fps = d_tx as f64 / dt;
-                                sample.rx_fps = d_rx as f64 / dt;
-
-                                // Only form the ratio when the denominator can
-                                // support it. At 20 Hz an idle link often sends
-                                // 0-2 frames per tick, and dividing a handful of
-                                // retries by that produces percentages in the
-                                // thousands - which then dominates the plot's
-                                // autoscale and flattens every real reading.
-                                //
-                                // ACK failures can legitimately exceed transmitted
-                                // frames (each retry can fail its own ack), so the
-                                // clamp is a display bound, not a correction.
-                                const MIN_FRAMES: u64 = 10;
-                                if d_tx >= MIN_FRAMES {
-                                    sample.retry_pct =
-                                        (d_retry as f64 / d_tx as f64 * 100.0).min(100.0);
-                                    sample.ack_fail_pct =
-                                        (d_ack as f64 / d_tx as f64 * 100.0).min(100.0);
-                                }
-                            }
+                        window.push(now, cur);
+                        if let Some(w) = window.stats() {
+                            sample.tx_fps = w.tx_fps;
+                            sample.rx_fps = w.rx_fps;
+                            sample.retry_pct = w.retry_pct;
+                            sample.ack_fail_pct = w.ack_fail_pct;
                         }
-                        prev = Some((now, cur));
                     }
 
                     if let Ok(mut s) = shared.lock() {
